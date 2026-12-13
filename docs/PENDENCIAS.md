@@ -4,13 +4,17 @@
 
 - **P-016** · 2026-11-18 · Excluir o fork `Todeschiniii/faltas`, que não será mais usado (o usuário decidiu trabalhar direto no original). Em 19/11/2026 o usuário decidiu que a IA apaga, depois que ele liberar o escopo `delete_repo` no `gh` (`gh auth refresh -h github.com -s delete_repo`, conta Todeschiniii); até lá o `gh` não tem permissão. A branch local `backup/antes-da-reescrita-2026-11-18` já foi apagada em 19/11 por decisão do usuário.
 
-- **P-019** · 2026-11-24 · Entradas e Saídas não tem como excluir nem corrigir o horário ou o tipo de uma movimentação gravada por engano. Quem registra o aluno às 07:50 e depois às 08:40 fica com as duas no histórico do dia (parece "atrasado duplicado") e o fechamento usa as duas. Reenviar o mesmo aluno, dia, horário e tipo só troca o motivo. Não foi feito agora porque não estava no pedido de 24/11 e muda a regra de gravação; a correção seria um botão de excluir (exclusão lógica) no histórico, para Processo Pedagógico.
+- **P-019** · 2026-11-24 · Entradas e Saídas não tem como excluir nem corrigir o horário ou o tipo de uma movimentação gravada por engano. Quem registra o aluno às 07:50 e depois às 08:40 fica com as duas no histórico do dia (parece "atrasado duplicado") e o fechamento usa as duas. Reenviar o mesmo aluno, dia, horário e tipo só troca o motivo. Não foi feito agora porque não estava no pedido de 24/11 e muda a regra de gravação; a correção seria um botão de excluir (exclusão lógica) no histórico, para Processo Pedagógico. Em 13/12/2026 o fechamento, o painel e os alertas passaram a usar só a entrada mais tarde quando há entradas seguidas, o que resolve o caso mais comum (07:50 gravado por engano e depois o horário certo); excluir o registro errado continua sem tela.
+
+- **P-022** · 2026-12-13 · Em Entradas e Saídas (`src/public/Movimentacoes.html`), o campo **Horário** abre sempre em 07:50 e fica mantido de um aluno para o outro. Quem esquece de trocar grava o atraso às 07:50, e o sistema conta só a aula das 07:00 para um aluno que chegou às 09:50 (foi a origem provável do relato de 13/12). A correção na contagem (P-019) não ajuda quando só existe a entrada errada. Opções: abrir o campo vazio ("Selecione") ou já no horário mais próximo da hora atual. Não feito agora porque muda o uso da tela e precisa da decisão do usuário.
 
 ## Testes sugeridos ao usuário
 
 - **P-018** · 2026-11-24 · Em Entradas e Saídas, com o sistema atualizado: (1) clicar em **Ver imagem** de uma movimentação com anexo e conferir que a imagem abre numa nova aba (o navegador do teste automático bloqueia abas novas, então só a pessoa confirma); (2) com os dados reais da escola, gerar os CSVs de atrasados, antecipados, dia inteiro e geral de um dia em que houve falta e atraso, e comparar com o painel de frequência: quem aparece `Atrasado` ou `Ausente` no painel tem de estar no CSV geral, e quem está `Atrasado` no de atrasados. Defeito: aluno com falta no painel e fora do CSV, ou a mesma aula repetida no mesmo arquivo.
 
 - **P-021** · 2026-11-30 · Num celular de verdade, em Entradas e Saídas: escolher **Saída**, tocar em **Adicionar à lista** e **Finalizar**; abrir um CSV de faltas e conferir que o sistema que o recebe aceita o arquivo sem a linha de cabeçalho. Defeito: botão que não responde, página rolando para o lado ou arquivo recusado.
+
+- **P-023** · 2026-12-13 · Com os dados reais da escola, abrir em Entradas e Saídas um dia em que um aluno tem duas entradas (por exemplo 07:50 e 09:50) e gerar o CSV de atrasados: ele deve listar todas as aulas que começam antes da última entrada. Conferir também os alertas de um aluno marcado presente na chamada que tem entrada atrasada. Defeito: aula antes da chegada fora do CSV, ou aula depois da chegada dentro dele.
 
 ## Resolvidas
 

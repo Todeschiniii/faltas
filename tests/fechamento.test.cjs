@@ -74,3 +74,72 @@ test('abono aprovado prevalece no fechamento sobre dispensa de disciplina', asyn
   assert.equal(abonado.aulasGeral.length, 3);
   assert.equal(abonado.aulasFaltasDia.length, 3);
 });
+
+// Grade de uma manhã inteira: as entradas e saídas da tela usam os horários de início das aulas.
+const manha = ['07:00','07:50','08:40','09:50','10:40','11:30'].map((horaInicio,i) => ({ turma:'1A', dia:'segunda-feira', horaInicio, cod:`M${i}` }));
+const horarios = linhas => linhas.map(x => x.horarioInicio);
+
+test('quem chegou às 09:50 falta em todas as aulas anteriores, mesmo com entrada anterior gravada', async () => {
+  const sozinha = await service([registro(true)], [movimento('entrada','09:50')], [], manha).fechamentoDia(dia);
+  assert.deepEqual(horarios(sozinha.aulasAtrasados), ['07:00','07:50','08:40']);
+
+  // Relato de 13/12/2026: entrada gravada às 07:50 (horário padrão da tela) e depois às 09:50.
+  for (const anterior of ['07:50','08:40']) {
+    const s = service([registro(true)], [movimento('entrada',anterior,'atraso'), movimento('entrada','09:50','bilhete')], [], manha);
+    const f = await s.fechamentoDia(dia);
+    assert.deepEqual(horarios(f.aulasAtrasados), ['07:00','07:50','08:40'], `entrada ${anterior} + 09:50`);
+    assert.deepEqual(horarios(f.aulasGeral), ['07:00','07:50','08:40']);
+    assert.ok(f.aulasAtrasados.every(x => x.motivo === 'bilhete'), 'o motivo vem da entrada que valeu');
+    assert.equal((await s.frequenciaPorTurma('1A', dia))[0].situacao, 'Atrasado');
+  }
+});
+
+test('saída antecipada conta todas as aulas a partir da saída, em qualquer ordem de gravação', async () => {
+  const casos = [
+    [movimento('saida','09:50')],
+    [movimento('saida','09:50'), movimento('saida','10:40')],
+    [movimento('saida','10:40'), movimento('saida','09:50')]
+  ];
+  for (const movs of casos) {
+    const f = await service([registro(false)], movs, [], manha).fechamentoDia(dia);
+    assert.deepEqual(horarios(f.aulasAntecipados), ['09:50','10:40','11:30']);
+    assert.equal(f.aulasAtrasados.length, 0);
+  }
+});
+
+test('chegou atrasado, saiu e voltou: cada trecho fora da escola conta no arquivo certo', async () => {
+  const movs = [movimento('entrada','07:50'), movimento('saida','08:40'), movimento('entrada','10:40')];
+  const f = await service([registro(true)], movs, [], manha).fechamentoDia(dia);
+  assert.deepEqual(horarios(f.aulasAtrasados), ['07:00']);
+  assert.deepEqual(horarios(f.aulasAntecipados), ['08:40','09:50']);
+  assert.deepEqual(horarios(f.aulasGeral), ['07:00','08:40','09:50']);
+});
+
+function servicoDeAlertas(grades, movimentos, registros = [registro(false)]) {
+  return new RelatorioService(
+    { findAll: async () => [aluno] },
+    // Como o banco: as faltas e, das presenças, só as das matrículas pedidas.
+    { findFaltasOuDasMatriculasNoPeriodo: async (_i, _f, matriculas) => registros.filter(r => r.falta || matriculas.includes(r.matricula)) },
+    { findNoPeriodo: async () => movimentos },
+    { findAll: async () => grades },
+    { findAll: async () => [{ cargaHorariaSemanalMinutos:100, limiteFaltas:1 }] },
+    { sincronizar: async () => {} },
+    { findAll: async () => [] },
+    {}
+  );
+}
+const pedagogico = { cargo: { nomeCargo: 'Processo Pedagógico' } };
+const aulaDe = (cod, horaInicio) => ({ turma:'1A', dia:'segunda-feira', horaInicio, cod, disciplina:cod, cargaHorariaSemanalMinutos:100 });
+
+test('alerta conta a falta da aula dupla quando o aluno sai no meio dela', async () => {
+  const s = servicoDeAlertas([aulaDe('MAT','07:50'), aulaDe('MAT','08:40')], [movimento('saida','08:40')]);
+  const { alertas } = await s.alertasFaltaBimestral(2026, 4, pedagogico);
+  assert.deepEqual(alertas.map(a => [a.codDisciplina, a.totalFaltas]), [['MAT', 1]]);
+});
+
+test('alerta conta as aulas perdidas por quem foi marcado presente e tem entrada atrasada', async () => {
+  const grades = [aulaDe('MAT','07:50'), aulaDe('MAT','08:40'), aulaDe('POR','09:50')];
+  const s = servicoDeAlertas(grades, [movimento('entrada','09:50')]);
+  const { alertas } = await s.alertasFaltaBimestral(2026, 4, pedagogico);
+  assert.deepEqual(alertas.map(a => [a.codDisciplina, a.totalFaltas]), [['MAT', 1]]);
+});

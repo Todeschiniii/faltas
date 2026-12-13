@@ -200,19 +200,31 @@ export class RelatorioService {
      * Regra única de ausência por aula, usada pelo painel, pelos relatórios e pelos CSVs.
      * A chamada dá o estado inicial (uma entrada no dia também implica ausência inicial) e cada
      * movimento até o início da aula muda o estado. A causa diz em qual CSV a aula entra:
-     * `entrada` (chegou depois da aula), `saida` (saiu antes dela) ou `chamada` (falta da chamada).
+     * `entrada` (chegou depois da aula), `saida` (saiu antes dela) ou `chamada` (falta da chamada);
+     * `movimento` é o que causou a ausência, de onde vem o motivo do CSV.
      * `movimentos` precisa estar em ordem de horário.
      */
-    private estadoNaAula(faltaNaChamada: boolean, movimentos: Movimentacao[], horarioInicio: string): { ausente: boolean; causa: "" | "chamada" | "entrada" | "saida" } {
-        let ausente = movimentos[0]?.tipo === "entrada" || Boolean(faltaNaChamada);
+    private estadoNaAula(faltaNaChamada: boolean, movimentos: Movimentacao[], horarioInicio: string): { ausente: boolean; causa: "" | "chamada" | "entrada" | "saida"; movimento?: Movimentacao } {
+        // Entradas seguidas, sem saída entre elas: vale a mais tarde, porque quem já estava na escola
+        // não entra de novo (a anterior costuma ser o horário padrão da tela gravado por engano, sem
+        // como apagar; ver P-019). Saídas seguidas: vale a mais cedo, porque o aluno já estava fora.
+        const efetivos = movimentos.filter((m, i) => m.tipo === "entrada"
+            ? movimentos[i + 1]?.tipo !== "entrada"
+            : movimentos[i - 1]?.tipo !== "saida");
+        let ausente = efetivos[0]?.tipo === "entrada" || Boolean(faltaNaChamada);
         let causa: "" | "chamada" | "entrada" | "saida" = ausente ? "chamada" : "";
-        for (const movimento of movimentos) {
-            if (movimento.horario > horarioInicio) break;
-            ausente = movimento.tipo === "saida";
+        let movimento: Movimentacao | undefined;
+        for (const atual of efetivos) {
+            if (atual.horario > horarioInicio) break;
+            ausente = atual.tipo === "saida";
             causa = ausente ? "saida" : "";
+            movimento = ausente ? atual : undefined;
         }
-        if (ausente && causa === "chamada" && movimentos.some(m => m.tipo === "entrada" && m.horario > horarioInicio)) causa = "entrada";
-        return { ausente, causa };
+        if (ausente && causa === "chamada") {
+            const chegada = efetivos.find(m => m.tipo === "entrada" && m.horario > horarioInicio);
+            if (chegada) { causa = "entrada"; movimento = chegada; }
+        }
+        return { ausente, causa, movimento };
     }
 
     private faltaConsiderandoMovimentacao(registro: Registro, movimentacoes: Movimentacao[]): boolean {
@@ -557,18 +569,16 @@ export class RelatorioService {
                 if (!abono && aluno && estaDispensado(aluno.idAluno, aula.cod, data)) {
                     return { aula, ausente: false, causa: '' };
                 }
-                const { ausente, causa } = this.estadoNaAula(Boolean(registroDaAula?.falta), movimentos, aula.horaInicio);
-                return { aula, ausente: Boolean(abono) || ausente, causa };
+                const { ausente, causa, movimento } = this.estadoNaAula(Boolean(registroDaAula?.falta), movimentos, aula.horaInicio);
+                return { aula, ausente: Boolean(abono) || ausente, causa, movimento };
             });
             const faltouDiaTodo = resultado.every(item => item.ausente);
-            resultado.filter(item => item.ausente).forEach(({ aula, causa }) => {
+            resultado.filter(item => item.ausente).forEach(({ aula, causa, movimento }) => {
                 const linha: FaltaPorAula = {
                     ano: Number(dataFormatada.slice(0, 4)), codDisciplina: aula.cod,
                     data: dataFormatada, horarioInicio: aula.horaInicio, matricula,
                     emailPai: aluno?.paiEmail || '',
-                    motivo: (causa === 'entrada'
-                        ? movimentos.find(m => m.tipo === 'entrada' && m.horario > aula.horaInicio)
-                        : causa === 'saida' ? [...movimentos].reverse().find(m => m.tipo === 'saida' && m.horario <= aula.horaInicio) : undefined)?.motivo || ''
+                    motivo: movimento?.motivo || ''
                 };
                 todasAulasAusentes.push(linha);
                 if (causa === 'entrada') aulasAtrasados.push(linha);
@@ -638,11 +648,12 @@ export class RelatorioService {
             this._alunoDAO.findAll(),
             this._dispensaDAO.findAll()
         ]);
-        // Uma presença só vira falta se houver saída antecipada no dia (a entrada só tira a
-        // falta). Logo, basta ler as faltas e os registros de quem teve saída no período: os
-        // demais registros de presença nunca geram alerta. O cálculo abaixo é o mesmo.
-        const matriculasComSaida = [...new Set(movimentacoes.filter(m => m.tipo === "saida").map(m => m.matricula))];
-        const todosRegistros = await this._registroDAO.findFaltasOuDasMatriculasNoPeriodo(dataInicio, dataFim, matriculasComSaida);
+        // Uma presença só vira falta se houver movimentação no dia: a saída tira as aulas seguintes
+        // e a entrada atrasada tira as anteriores (como no painel e nos CSVs). Logo, basta ler as
+        // faltas e os registros de quem teve movimentação no período: os demais registros de
+        // presença nunca geram alerta. O cálculo abaixo é o mesmo.
+        const matriculasComMovimento = [...new Set(movimentacoes.map(m => m.matricula))];
+        const todosRegistros = await this._registroDAO.findFaltasOuDasMatriculasNoPeriodo(dataInicio, dataFim, matriculasComMovimento);
         // Alunos arquivados pela importação da lista oficial não geram alertas.
         const alunosPorMatricula = new Map(alunosAtivos.map(aluno => [aluno.matricula, aluno]));
         const estaDispensado = this.criarConsultaDeDispensas(dispensas);
@@ -694,11 +705,13 @@ export class RelatorioService {
                 return;
             }
 
-            const codigosDaChamada = new Set<string>();
+            // Uma falta por disciplina no dia, se o aluno perdeu qualquer aula dela: na aula
+            // dupla, quem sai no meio perde a segunda aula mesmo presente na primeira.
+            const codigosComFalta = new Set<string>();
             aulasDoDia.forEach(grade => {
-                if (codigosDaChamada.has(grade.cod)) return;
-                codigosDaChamada.add(grade.cod);
+                if (codigosComFalta.has(grade.cod)) return;
                 if (this.faltaNoHorario(registro, movimentacoes, grade.horaInicio)) {
+                    codigosComFalta.add(grade.cod);
                     registrarFaltaDaDisciplina(registro, grade);
                 }
             });
