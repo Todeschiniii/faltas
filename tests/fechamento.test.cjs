@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { RelatorioService } = require('../dist/services/RelatorioService');
 
 const dia = new Date('2026-11-16T00:00:00Z');
-const aluno = { idAluno: 'aluno1', matricula: '100', alunoNome: 'Ana', turma: '1A', paiEmail: 'pai@example.test' };
+const aluno = { idAluno: 'aluno1', matricula: '100', alunoNome: 'Ana', turma: '1A', paiEmail: 'pai@example.test', turmaInicioEm: new Date('2026-01-01T12:00:00Z'), historicoTurmas: [] };
 const registro = (falta = false, situacao = 'Normal') => ({ idRegistro:'1', matricula:'100', alunoNome:'Ana', turma:'1A', codDisciplina:'GERAL', falta, situacao, dia, ano:2026, auditoria: { criadoEm: dia, alteradoEm: null } });
 const grade = ['07:00','07:50','08:40'].map((horaInicio,i) => ({ turma:'1A', dia:'segunda-feira', horaInicio, cod:`D${i}` }));
 const movimento = (tipo, horario, motivo = 'atestado') => ({ matricula:'100', nomeAluno:'Ana', tipo, horario, data:dia, motivo });
@@ -142,4 +142,49 @@ test('alerta conta as aulas perdidas por quem foi marcado presente e tem entrada
   const s = servicoDeAlertas(grades, [movimento('entrada','09:50')]);
   const { alertas } = await s.alertasFaltaBimestral(2026, 4, pedagogico);
   assert.deepEqual(alertas.map(a => [a.codDisciplina, a.totalFaltas]), [['MAT', 1]]);
+});
+
+// Grade com os horários reais da escola: a terceira aula começa às 09:00, depois do intervalo.
+const aulaNa = (turma, horaInicio, dia = 'segunda-feira') => ({ turma, dia, horaInicio, cod:`${turma}-${horaInicio}` });
+const soManha = turma => ['07:00','07:50','09:00','09:50','10:50','11:40'].map(h => aulaNa(turma, h));
+const manhaETarde = turma => [...soManha(turma), ...['13:30','14:20','15:20','16:10'].map(h => aulaNa(turma, h))];
+
+test('chegada às 09:50 marca 07:00, 07:50 e 09:00, sem aula da tarde nem de outra turma', async () => {
+  const f = await service([], [movimento('entrada','09:50')], [], [...soManha('1A'), ...manhaETarde('1B')]).fechamentoDia(dia);
+  assert.deepEqual(horarios(f.aulasAtrasados), ['07:00','07:50','09:00']);
+  assert.deepEqual(horarios(f.aulasGeral), ['07:00','07:50','09:00']);
+  assert.ok(f.aulasGeral.every(x => x.codDisciplina.startsWith('1A-')));
+});
+
+function servicoDaTurma(dadosAluno, movimentos, grades) {
+  const outro = { ...aluno, ...dadosAluno };
+  return new RelatorioService(
+    { findAll: async () => [outro], findAllDeleted: async () => [] },
+    { findFaltasParaFechamento: async () => [], findDoDia: async () => [] },
+    { findAll: async () => movimentos },
+    { findAll: async () => grades }, {}, {}, { findAll: async () => [] }, { findAll: async () => [] }
+  );
+}
+
+test('turma sem aula no dia não recebe as aulas da turma de sigla parecida', async () => {
+  const grades = [aulaNa('EConInf-1A', '07:00', 'terça-feira'), ...manhaETarde('ETecInf-1A')];
+  const f = await servicoDaTurma({ turma:'EConInf-1A' }, [movimento('saida','09:50')], grades).fechamentoDia(dia);
+  assert.deepEqual(f.aulasGeral, []);
+  assert.deepEqual(f.turmasSemGrade, ['EConInf-1A']);
+});
+
+test('sigla legada continua valendo quando há uma única turma correspondente', async () => {
+  const f = await servicoDaTurma({ turma:'EConInf-1A' }, [movimento('entrada','07:50')], soManha('ETecInf-1A')).fechamentoDia(dia);
+  assert.deepEqual(horarios(f.aulasAtrasados), ['07:00']);
+});
+
+test('fechamento de dia anterior à troca de turma usa a turma em que o aluno estava', async () => {
+  const troca = new Date('2026-12-01T12:00:00Z');
+  const dados = {
+    turma:'2A', turmaInicioEm: troca,
+    historicoTurmas: [{ turma:'1A', inicioEm: new Date('2026-01-01T12:00:00Z'), fimEm: troca, disponivelAte: new Date('2027-12-01T12:00:00Z') }]
+  };
+  const f = await servicoDaTurma(dados, [movimento('saida','11:40')], [...soManha('1A'), ...manhaETarde('2A')]).fechamentoDia(dia);
+  assert.deepEqual(f.aulasAntecipados.map(x => x.codDisciplina), ['1A-11:40']);
+  assert.equal(f.saidasAntecipadas[0].turma, '1A');
 });

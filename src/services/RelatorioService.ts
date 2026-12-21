@@ -2,6 +2,8 @@ import { AbonoDAO } from "../dao/AbonoDAO";
 import { DispensaDAO } from "../dao/DispensaDAO";
 import { Dispensa } from "../models/Dispensa";
 import { AlunoDAO } from "../dao/AlunoDAO";
+import { Aluno } from "../models/Aluno";
+import { diaEscolar, diaGravado } from "../utils/DiaEscolar";
 import { RegistroDAO } from "../dao/RegistroDAO";
 import { Registro } from "../models/Registro";
 import { Movimentacao } from "../models/Movimentacao";
@@ -113,6 +115,7 @@ export class RelatorioService {
     }>();
     private readonly _indiceGrade = new WeakMap<GradeHorario[], {
         porDia: Map<string, { grade: GradeHorario; turma: string; equivalente: string }[]>;
+        turmasPorEquivalente: Map<string, Set<string>>;
         aulas: Map<string, GradeHorario[]>;
     }>();
 
@@ -287,6 +290,18 @@ export class RelatorioService {
     private normalizarTurmaEquivalente = (valor: string): string =>
         this.normalizarTurma(valor).replace(/^(etec|econ)/, '');
 
+    /**
+     * Turma do aluno no dia consultado: a atual, se ele já estava nela, ou a do histórico. Sem isso,
+     * o fechamento de um dia anterior a uma troca de turma usava a grade da turma nova.
+     */
+    private turmaDoAlunoNoDia(aluno: Aluno, data: Date): string {
+        const dia = diaGravado(data);
+        if (diaEscolar(aluno.turmaInicioEm) <= dia) return aluno.turma;
+        const anterior = [...aluno.historicoTurmas].reverse().find(historico =>
+            diaEscolar(historico.inicioEm) <= dia && diaEscolar(historico.fimEm) >= dia);
+        return anterior?.turma || aluno.turma;
+    }
+
     /** Recupera a grade exata da turma ou a sigla histórica equivalente. */
     /** A lista devolvida é compartilhada dentro da consulta: só para leitura. */
     private aulasDaTurmaNoDia(turma: string, dia: string, grades: GradeHorario[]): GradeHorario[] {
@@ -300,7 +315,12 @@ export class RelatorioService {
                 const lista = porDia.get(diaDaAula);
                 if (lista) lista.push(item); else porDia.set(diaDaAula, [item]);
             }
-            indice = { porDia, aulas: new Map() };
+            const turmasPorEquivalente = new Map<string, Set<string>>();
+            porDia.forEach(itens => itens.forEach(({ turma: nome, equivalente }) => {
+                const nomes = turmasPorEquivalente.get(equivalente);
+                if (nomes) nomes.add(nome); else turmasPorEquivalente.set(equivalente, new Set([nome]));
+            }));
+            indice = { porDia, turmasPorEquivalente, aulas: new Map() };
             this._indiceGrade.set(grades, indice);
         }
         const chave = `${turma}\u0000${dia}`;
@@ -310,8 +330,12 @@ export class RelatorioService {
         const doMesmoDia = indice.porDia.get(dia) ?? [];
         const normalizada = this.normalizarTurma(turma);
         let aulas = doMesmoDia.filter(item => item.turma === normalizada).map(item => item.grade);
-        if (aulas.length === 0) {
-            const equivalente = this.normalizarTurmaEquivalente(turma);
+        // A sigla equivalente só vale para uma turma que não existe em nenhum dia da grade e que tem
+        // uma única correspondência. Uma turma que apenas não tem aula neste dia não pode receber as
+        // aulas de outra (ETecInf-1A e EConInf-1A podem ser turmas diferentes).
+        const equivalente = this.normalizarTurmaEquivalente(turma);
+        const candidatas = indice.turmasPorEquivalente.get(equivalente);
+        if (aulas.length === 0 && candidatas?.size === 1 && !candidatas.has(normalizada)) {
             aulas = doMesmoDia.filter(item => item.equivalente === equivalente).map(item => item.grade);
         }
         indice.aulas.set(chave, aulas);
@@ -480,7 +504,7 @@ export class RelatorioService {
             return {
                 matricula,
                 alunoNome: aluno?.alunoNome || nomeRegistrado,
-                turma: turmaRegistrada || aluno?.turma || '',
+                turma: turmaRegistrada || (aluno ? this.turmaDoAlunoNoDia(aluno, data) : ''),
                 emailPai: aluno?.paiEmail || ''
             };
         };
@@ -556,7 +580,7 @@ export class RelatorioService {
             const movimentos = movimentacoesDoDia.filter(m => m.matricula === matricula)
                 .sort((a, b) => a.horario.localeCompare(b.horario));
             const aluno = alunosPorMatricula.get(matricula);
-            const turma = abono?.turma || registro?.turma || aluno?.turma || '';
+            const turma = abono?.turma || registro?.turma || (aluno ? this.turmaDoAlunoNoDia(aluno, data) : '');
             const aulas = this.aulasDaTurmaNoDia(turma, this.diaSemanaDaData(data), grades);
             if (!aulas.length) { turmasSemGrade.add(turma || '(turma não encontrada)'); return; }
             const resultado = aulas.map(aula => {
