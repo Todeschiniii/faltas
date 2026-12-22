@@ -2,11 +2,14 @@
 
 ## Testes automatizados
 
+Execute `npm run build` e depois `node --test tests/abonos-csv.test.cjs tests/fechamento.test.cjs tests/turmas-chamada.test.mjs tests/importacao.test.mjs` para verificar o fechamento, o CSV de abonados e o fechamento diário. Esses testes não precisam de banco de dados. `tests/fechamento.test.cjs` também confere que o painel e os CSVs classificam igual (quem chegou tarde é `Atrasado`; quem saiu e voltou perdeu aulas por saída), que entradas repetidas no dia contam até a mais tarde (entrada 07:50 + 09:50 → aulas das 07:00, 07:50 e 08:40), que saídas repetidas contam a partir da mais cedo e que os alertas contam a aula dupla perdida no meio e as aulas de quem foi marcado presente e chegou atrasado.
+
+`node --test tests/fechamento-csv.test.cjs` verifica a geração dos quatro CSVs de faltas: dados sem cabeçalho, com cinco colunas e sem o motivo, além do arquivo de e-mails correspondente.
 ```bash
 npm test
 ```
 
-Roda `tests/*.test.mjs` com o executor nativo do Node (`node --test`), sem banco nem servidor. Verifica a associação de turmas da chamada e a leitura de planilhas CSV e Excel (inclusive células com quebra de linha e linhas vazias, em `tests/importador-csv.test.mjs`), além de "Limpar chamada" no banco, a chamada sem alunos que entraram depois da data, a gravação que não muda de aluno nem de chamada quando o professor navega, e o CSV com aspa sem par. Cobre o seletor de turmas da chamada, a correspondência de siglas legadas, a recuperação da chamada salva pela rota `api/v1/registros` e o clique duplo em `Faltou`, que deve gerar um único registro. Esses testes não precisam de banco de dados.
+Roda `tests/*.test.mjs` com o executor nativo do Node (`node --test`), sem banco nem servidor. Verifica a associação de turmas da chamada e a leitura de planilhas CSV e Excel (inclusive células com quebra de linha e linhas vazias, em `tests/importador-csv.test.mjs`), além de "Limpar chamada" no banco, a chamada sem alunos que entraram depois da data, a gravação que não muda de aluno nem de chamada quando o professor navega, e o CSV com aspa sem par. Cobre o seletor de turmas da chamada (as turmas vêm dos alunos, sem repetir, e cada turma abre só os seus alunos: 20 do `2A` e 10 do `2C`), a recuperação da chamada salva pela rota `api/v1/registros` e o clique duplo em `Faltou`, que deve gerar um único registro. Esses testes não precisam de banco de dados.
 
 ## Integração com o servidor compilado
 
@@ -15,12 +18,17 @@ A integração usa o servidor compilado e um MongoDB separado, em portas locais 
 ```powershell
 npm run build
 $env:MONGOD_BINARY = "C:\Program Files\MongoDB\Server\8.3\bin\mongod.exe"
-npm run test:integracao
+node --test tests/fechamento-integracao.test.cjs
+node --test tests/integracao-api.test.cjs
 ```
+
+`tests/fechamento-integracao.test.cjs` grava duas chamadas gerais do mesmo aluno e dia direto no banco, como as duplicatas antigas, e confere que painel, chamada, faltas no período e fechamento leem a mesma (a alterada por último), e que cinco envios simultâneos criam uma única chamada.
 
 O teste cria uma pasta temporária para o banco e os logs, inicializa os processos de teste e os encerra ao final. Ele não usa a base configurada no `.env`. Os cenários exercitam autenticação, páginas disponíveis, funcionários, cargos, alunos, grade, chamada, relatórios, entradas e saídas, abonos, dispensas, alertas, importação e exclusão lógica. A chamada e a edição da grade também são simuladas usando os scripts das próprias telas conectados à API real.
 
 Essas simulações não substituem a conferência no navegador e no ambiente da escola, nem cobrem todas as combinações de dados, permissões, arquivos e dispositivos. O MongoDB deve estar instalado e a abertura de portas locais deve estar disponível para executar a integração.
+
+`tests/fechamento-integracao.test.cjs` confere também o motivo `atraso`, os horários da tarde, a recusa de entrada às 17:00 e a leitura de um registro com horário antigo.
 
 ## Roteiro ponta a ponta da API
 
@@ -32,10 +40,18 @@ npm run test:e2e
 
 Requer o MongoDB de `MONGO_URI` em execução e as variáveis `DEFAULT_ADMIN_*` do `.env`. Os anexos enviados pelo teste são apagados ao final.
 
-Em 16/11/2026 o roteiro tinha 82 verificações: o código anterior às correções passava em 52 e o atual passa em todas. Em 18/11/2026 passou a ter 97, com a gravação dos alertas só quando mudam e as regressões da revisão final (cargos com nome fixo, anexo em abono aprovado, reversão de abono, e-mail recadastrado, turma com acento corrompido); em 17/11/2026 tinha 89, incluindo o boot sem `JWT_SECRET`, o token de funcionário excluído, a chamada antes da entrada na turma, abonos sobrepostos e o cadastro manual de matrícula arquivada.
+Em 16/11/2026 o roteiro tinha 82 verificações: o código anterior às correções passava em 52 e o atual passa em todas. Em 18/11/2026 passou a ter 99, com as turmas da chamada vindas da planilha (cada turma uma vez e com exatamente os seus alunos, inclusive turma gravada com acento corrompido); antes disso tinha 97, com a gravação dos alertas só quando mudam e as regressões da revisão final (cargos com nome fixo, anexo em abono aprovado, reversão de abono, e-mail recadastrado, turma com acento corrompido); em 17/11/2026 tinha 89, incluindo o boot sem `JWT_SECRET`, o token de funcionário excluído, a chamada antes da entrada na turma, abonos sobrepostos e o cadastro manual de matrícula arquivada.
 
 Na integração (`npm run test:integracao`), o aluno do roteiro passa a entrar na turma no início do ano letivo, porque as datas do roteiro são fixas (16 e 17/11/2026) e o aluno só conta a partir da entrada. Com isso, os 17 cenários passam em qualquer dia.
 
 ## Lint
 
 O projeto não tem ESLint. Os scripts `lint` e `lint:fix`, que chamavam o ESLint sem ele estar instalado, foram removidos por decisão do usuário (17/11/2026). A verificação estática é a do TypeScript (`npx tsc --noEmit`).
+
+## Grade simulada
+
+`node --test tests/grade-simulada.test.cjs` (depois de `npm run build`, sem banco) monta uma grade fictícia no formato documentado, com 6 turmas (só manhã, só tarde, integral, tarde em alguns dias e siglas parecidas) nos 5 dias da semana. A planilha passa pelo leitor da tela, em Excel e em CSV, e os 4 arquivos de faltas são comparados com um cálculo feito direto das linhas da planilha, em 9.000 combinações de turma, dia, entrada, saída e chamada por formato.
+
+## Importações com banco
+
+`node --test tests/importacao-integracao.test.cjs` (com `MONGOD_BINARY` e depois de `npm run build`) confere duas importações ao mesmo tempo, uma importação que falha no meio, matrícula repetida com outra turma e reimportação da mesma grade.

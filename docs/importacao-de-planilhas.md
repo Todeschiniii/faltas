@@ -10,7 +10,7 @@ Arquivos CSV e TSV são testados como UTF-8 e como Windows-1252 antes da leitura
 
 Um texto que já tenha sido salvo com o símbolo `�` não pode ter o acento original deduzido com segurança. Nessa situação, a planilha-fonte deve ser importada novamente após esta atualização; a grade atualiza a aula existente em vez de criar uma duplicata.
 
-Para alunos, a importação reconhece o layout com `ANO_REF`, `CURSO`, `TURMA_PREF`, `SERIE`, `SIT_ALUNO`, `ALUNO`, `NOME_COMPL`, dados de nascimento, RG, contato do aluno e contatos de pai, mãe, financeiro e responsável legal. No layout, `ALUNO` é salvo como matrícula e `NOME_COMPL` como nome completo. Todos esses cabeçalhos são verificados antes da importação.
+Para alunos, a importação reconhece o layout com `ANO_REF`, `CURSO`, `TURMA_PREF`, `SERIE`, `SIT_ALUNO`, `ALUNO`, `NOME_COMPL`, dados de nascimento, RG, contato do aluno e contatos de pai, mãe, financeiro e responsável legal. No layout, `ALUNO` é salvo como matrícula e `NOME_COMPL` como nome completo. Todos esses cabeçalhos são verificados antes da importação. A coluna de turma (`TURMA_PREF`, ou `TURMA` em outras planilhas) é gravada no cadastro de cada aluno e define as turmas do seletor da chamada: cada turma da planilha vira uma opção, sem repetição, com todos os alunos dela.
 
 Uma importação de alunos é tratada como a lista oficial vigente. O sistema cria matrículas novas, atualiza quem já existe e arquiva logicamente os alunos que não vieram no arquivo. Uma matrícula arquivada que volta numa importação posterior é reativada, com o mesmo cadastro, histórico e registros, em vez de virar um segundo aluno; a resposta informa quantos foram reativados. Antes de enviar, a tela pede confirmação com o número de alunos (ou de aulas, na grade), porque quem não estiver na planilha será arquivado. Eles deixam de aparecer nas turmas, chamadas e listagens ativas, eliminando turmas de teste ou repetidas, mas o cadastro antigo, os históricos, faltas e demais registros continuam guardados no banco.
 
@@ -22,6 +22,7 @@ Ao importar novamente uma grade, uma aula já existente com a mesma turma, horá
 
 A grade preserva horários com minutos e aceita formatos como `7`, `07:00`, `07h30`, `10:50-11:40` e valores de horário do Excel. Todos são guardados no formato `HH:MM`, evitando que uma formatação diferente da planilha cause erro ou descarte os minutos.
 
+A grade rejeita horários finais iguais ou anteriores ao início, inclusive ao atualizar ou importar. A tela de edição envia a alteração ao endereço correto da API.
 Intervalos como `07h30-08h20`, `7-8` e `07h - 08h` também são separados em início e fim já na tela.
 
 ## Como os cabeçalhos são reconhecidos
@@ -35,3 +36,9 @@ Em `.xlsx` e `.xls`, datas e horas são números seriais. A leitura usa o códig
 ## Células com quebra de linha e linhas vazias
 
 O CSV é lido de uma vez, respeitando as aspas: uma célula entre aspas pode conter o separador, aspas duplicadas e quebras de linha, que viram espaço. Linhas em branco ou só com separadores (`;;;`) são ignoradas, e as mensagens de falha apontam a linha real do arquivo. Se o arquivo tiver uma aspa sem par, ele é lido linha a linha, para o problema ficar restrito àquela linha em vez de juntar todo o resto numa célula.
+
+## Uma importação por vez
+
+As importações de alunos e de grade entram numa fila: uma só começa quando a anterior termina, e vale a última enviada. A grade é gravada em lote (insere as aulas novas, atualiza as que continuam e arquiva as que saíram) e, se a gravação falhar antes do fim, as aulas inseridas são desfeitas. Antes, duas importações ao mesmo tempo ou uma interrompida deixavam ativas aulas de duas planilhas: uma aula das 07:00 podia sumir e aulas da tarde de outra planilha podiam aparecer nas faltas, mesmo com a planilha correta. Para limpar uma mistura já gravada, basta importar de novo a planilha.
+
+Uma matrícula com dois cadastros ativos usa sempre o alterado (ou criado) por último, na chamada, nos relatórios e no fechamento. A importação de alunos arquiva a cópia.

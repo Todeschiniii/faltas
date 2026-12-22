@@ -236,7 +236,39 @@ export class AlunoDAO {
         return doc ? this.toAluno(doc) : null;
     }
 
+    /**
+     * Um cadastro por matrícula: o alterado (ou criado) por último. Uma matrícula repetida, com turmas
+     * diferentes, fazia a chamada usar uma turma e o fechamento outra, com a grade errada.
+     */
+    public static vigentes(alunos: Aluno[]): Aluno[] {
+        const momento = (aluno: Aluno) => (aluno.auditoria.alteradoEm || aluno.auditoria.criadoEm).getTime();
+        const porMatricula = new Map<string, Aluno>();
+        for (const aluno of alunos) {
+            const atual = porMatricula.get(aluno.matricula);
+            if (!atual || momento(aluno) > momento(atual) ||
+                (momento(aluno) === momento(atual) && aluno.idAluno > atual.idAluno)) porMatricula.set(aluno.matricula, aluno);
+        }
+        return alunos.filter(aluno => porMatricula.get(aluno.matricula) === aluno);
+    }
+
+    /** Tira de uma busca parcial os cadastros que têm outro mais recente com a mesma matrícula. */
+    private async somenteVigentes(alunos: Aluno[]): Promise<Aluno[]> {
+        if (!alunos.length) return alunos;
+        const collection = await this.getCollection();
+        const docs = await collection.find({
+            "auditoria.deletadoEm": null,
+            matricula: { $in: alunos.map(aluno => aluno.matricula) }
+        }).toArray();
+        const ids = new Set(AlunoDAO.vigentes(docs.map(doc => this.toAluno(doc))).map(aluno => aluno.idAluno));
+        return alunos.filter(aluno => ids.has(aluno.idAluno));
+    }
+
     public async findAll(): Promise<Aluno[]> {
+        return AlunoDAO.vigentes(await this.findAllComRepetidos());
+    }
+
+    /** Todos os cadastros ativos, inclusive matrículas repetidas: só para a importação arquivá-las. */
+    public async findAllComRepetidos(): Promise<Aluno[]> {
         log.debug("findAll()");
         const collection = await this.getCollection();
         const cursor = collection.find({ "auditoria.deletadoEm": null });
@@ -259,6 +291,21 @@ export class AlunoDAO {
     }
 
     /**
+     * Alunos ativos da turma atual, para a chamada. A turma é comparada já corrigida
+     * por toAluno, como nos relatórios: um aluno gravado com acento corrompido
+     * ("AdministraÃ§Ã£o-1A") entra na turma que o seletor mostra ("Administração-1A").
+     */
+    public async findAtivosPorTurma(turma: string): Promise<Aluno[]> {
+        log.debug("findAtivosPorTurma()", { turma });
+        const collection = await this.getCollection();
+        const docs = await collection.find({
+            "auditoria.deletadoEm": null,
+            $or: [{ turma }, { turma: { $regex: "[ÃÂ\uFFFD]" } }]
+        }).sort({ _id: 1 }).toArray();
+        return this.somenteVigentes(docs.map(doc => this.toAluno(doc)).filter(aluno => aluno.turma === turma));
+    }
+
+    /**
      * Retorna alunos que estiveram na turma em qualquer parte do período.
      * Vínculos encerrados ficam disponíveis por 12 meses após a troca de turma.
      */
@@ -272,7 +319,7 @@ export class AlunoDAO {
             // também, e o filtro abaixo compara já com a turma corrigida.
             $or: [{ turma }, { "historicoTurmas.turma": turma }, { turma: { $regex: "[ÃÂ\uFFFD]" } }]
         }).sort({ _id: 1 }).toArray();
-        const alunos = docs.map(doc => this.toAluno(doc));
+        const alunos = await this.somenteVigentes(docs.map(doc => this.toAluno(doc)));
         // As datas consultadas são dias da chamada; entradas e saídas de turma são instantes,
         // convertidos para o dia da escola (quem entra às 22h conta naquele mesmo dia).
         const inicioConsulta = diaGravado(dataInicio);
@@ -346,6 +393,6 @@ export class AlunoDAO {
         }
         const cursor = collection.find(filter);
         const docs = await cursor.toArray();
-        return docs.map(doc => this.toAluno(doc));
+        return this.somenteVigentes(docs.map(doc => this.toAluno(doc)));
     }
 }

@@ -13,6 +13,13 @@ const log = createLogger("RegistroService");
 
 const CARGOS_ACESSO_TOTAL = ["Processo Pedagógico"];
 
+/**
+ * Gravações da chamada geral do mesmo aluno e dia, uma de cada vez (no processo inteiro).
+ * Sem isso, dois envios simultâneos (dois aparelhos, rede lenta) passavam juntos pela busca
+ * do registro existente e criavam duas chamadas para o mesmo dia.
+ */
+const gravacoesDaChamada = new Map<string, Promise<unknown>>();
+
 export class RegistroService {
     private _registroDAO: RegistroDAO;
     private _alunoDAO: AlunoDAO;
@@ -45,6 +52,19 @@ export class RegistroService {
 
     //create
     public create = async (registro: Registro, funcionarioLogado: Funcionario): Promise<Registro> => {
+        if (registro.codDisciplina !== "GERAL") return this.criar(registro, funcionarioLogado);
+        const chave = `${registro.matricula}|${diaGravado(registro.dia)}`;
+        const anterior = gravacoesDaChamada.get(chave) ?? Promise.resolve();
+        const atual = anterior.catch(() => undefined).then(() => this.criar(registro, funcionarioLogado));
+        gravacoesDaChamada.set(chave, atual);
+        try {
+            return await atual;
+        } finally {
+            if (gravacoesDaChamada.get(chave) === atual) gravacoesDaChamada.delete(chave);
+        }
+    };
+
+    private criar = async (registro: Registro, funcionarioLogado: Funcionario): Promise<Registro> => {
         log.debug("create()", { matricula: registro.matricula, codDisciplina: registro.codDisciplina });
 
         const cargosPermitidos = ["Inspetor", "Processo Pedagógico"];
@@ -64,7 +84,7 @@ export class RegistroService {
         if (registro.codDisciplina === "GERAL") {
             const existente = await this._registroDAO.findGeralDoAlunoNoDia(registro.matricula, registro.dia);
             if (existente) {
-                existente.falta = registro.falta;
+                existente.falta = registro.falta || await this._abonoDAO.existeAprovadoNaData(existente.matricula, existente.dia);
                 existente.atrasado = registro.atrasado;
                 existente.nomeAcompanhante = registro.nomeAcompanhante;
                 await this._registroDAO.update(existente, funcionarioLogado);
@@ -97,6 +117,11 @@ export class RegistroService {
                 matricula: registro.matricula,
                 idDispensa: dispensaVigente.idDispensa,
             });
+        }
+
+        if (await this._abonoDAO.existeAprovadoNaData(registro.matricula, registro.dia)) {
+            registro.falta = true;
+            registro.situacao = "Abonada";
         }
 
         registro.alunoNome = aluno.alunoNome;
@@ -148,6 +173,9 @@ export class RegistroService {
     //update
     public update = async (registro: Registro, funcionarioLogado: Funcionario): Promise<boolean> => {
         log.debug("update()", { idRegistro: registro.idRegistro });
+        const existente = await this._registroDAO.findById(registro.idRegistro);
+        if (!existente) return false;
+        if (await this._abonoDAO.existeAprovadoNaData(existente.matricula, existente.dia)) registro.falta = true;
         const atualizou = await this._registroDAO.update(registro, funcionarioLogado);
         if (atualizou && registro.falta) {
             const gravado = await this._registroDAO.findById(registro.idRegistro);

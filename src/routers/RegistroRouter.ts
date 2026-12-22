@@ -1,8 +1,8 @@
-import { AbonoDAO } from "../dao/AbonoDAO";
 import { Router } from "express";
 import { JwtMiddleware } from "../middlewares/JwtMiddleware";
 import { RegistroController } from "../controllers/RegistroController";
 import { RegistroService } from "../services/RegistroService";
+import { AbonoDAO } from "../dao/AbonoDAO";
 import { RegistroDAO } from "../dao/RegistroDAO";
 import { AlunoDAO } from "../dao/AlunoDAO";
 import { DispensaDAO } from "../dao/DispensaDAO";

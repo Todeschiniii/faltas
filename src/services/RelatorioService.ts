@@ -1,6 +1,9 @@
+import { AbonoDAO } from "../dao/AbonoDAO";
 import { DispensaDAO } from "../dao/DispensaDAO";
 import { Dispensa } from "../models/Dispensa";
 import { AlunoDAO } from "../dao/AlunoDAO";
+import { Aluno } from "../models/Aluno";
+import { diaEscolar, diaGravado } from "../utils/DiaEscolar";
 import { RegistroDAO } from "../dao/RegistroDAO";
 import { Registro } from "../models/Registro";
 import { Movimentacao } from "../models/Movimentacao";
@@ -56,6 +59,7 @@ export interface FaltaPorAula {
     horarioInicio: string;
     matricula: string;
     emailPai: string;
+    motivo: string;
 }
 
 export interface FechamentoDia {
@@ -111,6 +115,7 @@ export class RelatorioService {
     }>();
     private readonly _indiceGrade = new WeakMap<GradeHorario[], {
         porDia: Map<string, { grade: GradeHorario; turma: string; equivalente: string }[]>;
+        turmasPorEquivalente: Map<string, Set<string>>;
         aulas: Map<string, GradeHorario[]>;
     }>();
 
@@ -139,7 +144,8 @@ export class RelatorioService {
         gradeHorarioDAODependency: GradeHorarioDAO,
         configuracaoAlertaFaltaDAODependency: ConfiguracaoAlertaFaltaDAO,
         alertaFaltaDAODependency: AlertaFaltaDAO,
-        dispensaDAODependency: DispensaDAO
+        dispensaDAODependency: DispensaDAO,
+        private readonly abonoDAO: AbonoDAO
     ) {
         this._alunoDAO = alunoDAODependency;
         this._registroDAO = registroDAODependency;
@@ -190,14 +196,38 @@ export class RelatorioService {
      * 07:50 e está presente na aula iniciada às 08:40.
      */
     private faltaNoHorario(registro: Registro, movimentacoes: Movimentacao[], horarioInicio: string): boolean {
-        const doAlunoNoDia = this.movimentacoesDoAlunoNoDia(registro, movimentacoes);
-        let falta = registro.falta;
-        doAlunoNoDia
-            .filter(movimentacao => movimentacao.horario <= horarioInicio)
-            .forEach(movimentacao => {
-                falta = movimentacao.tipo === "saida";
-            });
-        return falta;
+        return this.estadoNaAula(registro.falta, this.movimentacoesDoAlunoNoDia(registro, movimentacoes), horarioInicio).ausente;
+    }
+
+    /**
+     * Regra única de ausência por aula, usada pelo painel, pelos relatórios e pelos CSVs.
+     * A chamada dá o estado inicial (uma entrada no dia também implica ausência inicial) e cada
+     * movimento até o início da aula muda o estado. A causa diz em qual CSV a aula entra:
+     * `entrada` (chegou depois da aula), `saida` (saiu antes dela) ou `chamada` (falta da chamada);
+     * `movimento` é o que causou a ausência, de onde vem o motivo do CSV.
+     * `movimentos` precisa estar em ordem de horário.
+     */
+    private estadoNaAula(faltaNaChamada: boolean, movimentos: Movimentacao[], horarioInicio: string): { ausente: boolean; causa: "" | "chamada" | "entrada" | "saida"; movimento?: Movimentacao } {
+        // Entradas seguidas, sem saída entre elas: vale a mais tarde, porque quem já estava na escola
+        // não entra de novo (a anterior costuma ser o horário padrão da tela gravado por engano, sem
+        // como apagar; ver P-019). Saídas seguidas: vale a mais cedo, porque o aluno já estava fora.
+        const efetivos = movimentos.filter((m, i) => m.tipo === "entrada"
+            ? movimentos[i + 1]?.tipo !== "entrada"
+            : movimentos[i - 1]?.tipo !== "saida");
+        let ausente = efetivos[0]?.tipo === "entrada" || Boolean(faltaNaChamada);
+        let causa: "" | "chamada" | "entrada" | "saida" = ausente ? "chamada" : "";
+        let movimento: Movimentacao | undefined;
+        for (const atual of efetivos) {
+            if (atual.horario > horarioInicio) break;
+            ausente = atual.tipo === "saida";
+            causa = ausente ? "saida" : "";
+            movimento = ausente ? atual : undefined;
+        }
+        if (ausente && causa === "chamada") {
+            const chegada = efetivos.find(m => m.tipo === "entrada" && m.horario > horarioInicio);
+            if (chegada) { causa = "entrada"; movimento = chegada; }
+        }
+        return { ausente, causa, movimento };
     }
 
     private faltaConsiderandoMovimentacao(registro: Registro, movimentacoes: Movimentacao[]): boolean {
@@ -260,6 +290,18 @@ export class RelatorioService {
     private normalizarTurmaEquivalente = (valor: string): string =>
         this.normalizarTurma(valor).replace(/^(etec|econ)/, '');
 
+    /**
+     * Turma do aluno no dia consultado: a atual, se ele já estava nela, ou a do histórico. Sem isso,
+     * o fechamento de um dia anterior a uma troca de turma usava a grade da turma nova.
+     */
+    private turmaDoAlunoNoDia(aluno: Aluno, data: Date): string {
+        const dia = diaGravado(data);
+        if (diaEscolar(aluno.turmaInicioEm) <= dia) return aluno.turma;
+        const anterior = [...aluno.historicoTurmas].reverse().find(historico =>
+            diaEscolar(historico.inicioEm) <= dia && diaEscolar(historico.fimEm) >= dia);
+        return anterior?.turma || aluno.turma;
+    }
+
     /** Recupera a grade exata da turma ou a sigla histórica equivalente. */
     /** A lista devolvida é compartilhada dentro da consulta: só para leitura. */
     private aulasDaTurmaNoDia(turma: string, dia: string, grades: GradeHorario[]): GradeHorario[] {
@@ -273,7 +315,12 @@ export class RelatorioService {
                 const lista = porDia.get(diaDaAula);
                 if (lista) lista.push(item); else porDia.set(diaDaAula, [item]);
             }
-            indice = { porDia, aulas: new Map() };
+            const turmasPorEquivalente = new Map<string, Set<string>>();
+            porDia.forEach(itens => itens.forEach(({ turma: nome, equivalente }) => {
+                const nomes = turmasPorEquivalente.get(equivalente);
+                if (nomes) nomes.add(nome); else turmasPorEquivalente.set(equivalente, new Set([nome]));
+            }));
+            indice = { porDia, turmasPorEquivalente, aulas: new Map() };
             this._indiceGrade.set(grades, indice);
         }
         const chave = `${turma}\u0000${dia}`;
@@ -283,8 +330,12 @@ export class RelatorioService {
         const doMesmoDia = indice.porDia.get(dia) ?? [];
         const normalizada = this.normalizarTurma(turma);
         let aulas = doMesmoDia.filter(item => item.turma === normalizada).map(item => item.grade);
-        if (aulas.length === 0) {
-            const equivalente = this.normalizarTurmaEquivalente(turma);
+        // A sigla equivalente só vale para uma turma que não existe em nenhum dia da grade e que tem
+        // uma única correspondência. Uma turma que apenas não tem aula neste dia não pode receber as
+        // aulas de outra (ETecInf-1A e EConInf-1A podem ser turmas diferentes).
+        const equivalente = this.normalizarTurmaEquivalente(turma);
+        const candidatas = indice.turmasPorEquivalente.get(equivalente);
+        if (aulas.length === 0 && candidatas?.size === 1 && !candidatas.has(normalizada)) {
             aulas = doMesmoDia.filter(item => item.equivalente === equivalente).map(item => item.grade);
         }
         indice.aulas.set(chave, aulas);
@@ -303,6 +354,36 @@ export class RelatorioService {
         return aulas.some(aula => this.faltaNoHorario(registro, movimentacoes, aula.horaInicio));
     }
 
+    /**
+     * Situação do dia no painel, com a mesma regra do fechamento: "Atrasado" só quando alguma
+     * aula perdida vai para o CSV de atrasados; quem saiu e voltou perdeu aulas por saída e
+     * aparece como "Ausente", como no CSV de antecipados.
+     */
+    private situacaoNoPainel(registro: Registro, movimentacoes: Movimentacao[], grades: GradeHorario[]): string {
+        const movimentos = this.movimentacoesDoAlunoNoDia(registro, movimentacoes);
+        const aulas = registro.codDisciplina.trim().toUpperCase() === "GERAL"
+            ? this.aulasDaTurmaNoDia(registro.turma, this.diaSemanaDaData(registro.dia), grades)
+            : [];
+        if (aulas.length === 0) {
+            // Sem grade (ou registro por disciplina) não há aulas para classificar: vale a regra anterior.
+            if (!this.possuiFaltaNaGradeDoDia(registro, movimentacoes, grades)) return "Presente";
+            return movimentos.some(movimento => movimento.tipo === "entrada") ? "Atrasado" : "Ausente";
+        }
+        const estados = aulas.map(aula => this.estadoNaAula(registro.falta, movimentos, aula.horaInicio));
+        if (!estados.some(estado => estado.ausente)) return "Presente";
+        return estados.some(estado => estado.ausente && estado.causa === "entrada") ? "Atrasado" : "Ausente";
+    }
+
+    /** Uma chamada salva prova o vínculo do aluno naquele dia, mesmo em cadastros importados depois. */
+    private async incluirAlunosComRegistros(alunos: Awaited<ReturnType<AlunoDAO["findAll"]>>, registros: Registro[]): Promise<void> {
+        const faltantes = new Set(registros.map(r => r.matricula).filter(m => !alunos.some(a => a.matricula === m)));
+        if (!faltantes.size) return;
+        const [ativos, arquivados] = await Promise.all([this._alunoDAO.findAll(), this._alunoDAO.findAllDeleted()]);
+        for (const aluno of [...ativos, ...arquivados]) {
+            if (faltantes.delete(aluno.matricula)) alunos.push(aluno);
+        }
+    }
+
     //frequência de uma turma num dia: busca os alunos da turma, depois os registros do dia, e interpola via software
     public frequenciaPorTurma = async (turma: string, dia: Date): Promise<FrequenciaAluno[]> => {
         log.debug("frequenciaPorTurma()", { turma, dia });
@@ -314,6 +395,7 @@ export class RelatorioService {
             this._gradeHorarioDAO.findAll()
         ]);
 
+        await this.incluirAlunosComRegistros(alunosDaTurma, todosRegistros.filter(registro => registro.turma === turma && this.mesmaData(registro.dia, dia)));
         return alunosDaTurma.map(aluno => {
             const registroDoDia = todosRegistros.find(registro =>
                 registro.matricula === aluno.matricula &&
@@ -326,10 +408,7 @@ export class RelatorioService {
                 if (registroDoDia.situacao !== "Normal") {
                     situacao = registroDoDia.situacao;
                 } else {
-                    const possuiFalta = this.possuiFaltaNaGradeDoDia(registroDoDia, movimentacoes, grades);
-                    const possuiEntrada = this.movimentacoesDoAlunoNoDia(registroDoDia, movimentacoes)
-                        .some(movimentacao => movimentacao.tipo === "entrada");
-                    situacao = possuiFalta ? (possuiEntrada ? "Atrasado" : "Ausente") : "Presente";
+                    situacao = this.situacaoNoPainel(registroDoDia, movimentacoes, grades);
                 }
             }
 
@@ -361,6 +440,7 @@ export class RelatorioService {
             this.possuiFaltaNaGradeDoDia(registro, movimentacoes, grades)
         );
 
+        await this.incluirAlunosComRegistros(alunosDaTurma, registrosNoPeriodo);
         return alunosDaTurma.map(aluno => {
             const totalFaltas = registrosNoPeriodo.filter(registro => registro.matricula === aluno.matricula).length;
             return {
@@ -399,16 +479,15 @@ export class RelatorioService {
             throw new ErrorResponse(400, "Data inválida para o fechamento do dia.");
         }
 
-        // Duas leituras no lugar da coleção inteira: as faltas que contam (para o histórico)
-        // e os registros do dia (para as aulas perdidas).
-        const [alunos, alunosArquivados, faltasValidas, registrosDoDia, movimentacoesDoDia, grades, dispensas] = await Promise.all([
+        const [alunos, alunosArquivados, faltasValidas, registrosDoDia, movimentacoesDoDia, grades, dispensas, abonos] = await Promise.all([
             this._alunoDAO.findAll(),
             this._alunoDAO.findAllDeleted(),
-            this._registroDAO.findFaltasQueContam(),
+            this._registroDAO.findFaltasParaFechamento(),
             this._registroDAO.findDoDia(data),
             this._movimentacaoDAO.findAll(data),
             this._gradeHorarioDAO.findAll(),
-            this._dispensaDAO.findAll()
+            this._dispensaDAO.findAll(),
+            this.abonoDAO.findAll()
         ]);
         const estaDispensado = this.criarConsultaDeDispensas(dispensas);
         // Registros históricos podem pertencer a alunos arquivados após uma
@@ -418,12 +497,14 @@ export class RelatorioService {
             ...alunos.map(aluno => [aluno.matricula, aluno] as const)
         ]);
         const dataFormatada = this.chaveData(data);
+        const abonosDoDia = abonos.filter(abono => abono.status === 'Aprovado' && this.chaveData(abono.dataInicio) <= dataFormatada && this.chaveData(abono.dataFim) >= dataFormatada);
+        const abonoPorMatricula = new Map(abonosDoDia.map(abono => [abono.matricula, abono]));
         const dadosDoAluno = (matricula: string, nomeRegistrado: string, turmaRegistrada = '') => {
             const aluno = alunosPorMatricula.get(matricula);
             return {
                 matricula,
                 alunoNome: aluno?.alunoNome || nomeRegistrado,
-                turma: turmaRegistrada || aluno?.turma || '',
+                turma: turmaRegistrada || (aluno ? this.turmaDoAlunoNoDia(aluno, data) : ''),
                 emailPai: aluno?.paiEmail || ''
             };
         };
@@ -459,6 +540,11 @@ export class RelatorioService {
                     data: dataFormatada
                 });
             });
+        abonosDoDia.forEach(abono => {
+            if (!faltasDoDiaPorMatricula.has(abono.matricula)) faltasDoDiaPorMatricula.set(abono.matricula, {
+                ...dadosDoAluno(abono.matricula, abono.alunoNome, abono.turma), data: dataFormatada
+            });
+        });
         const faltasDoDia = Array.from(faltasDoDiaPorMatricula.values()).sort(compararLinhas);
 
         const faltasHistoricas = faltasValidas
@@ -474,7 +560,8 @@ export class RelatorioService {
         // da mesma disciplina. O conjunto geral elimina apenas aulas repetidas.
         const matriculas = new Set([
             ...registrosDoDia.filter(r => r.falta).map(r => r.matricula),
-            ...movimentacoesDoDia.map(m => m.matricula)
+            ...movimentacoesDoDia.map(m => m.matricula),
+            ...abonosDoDia.map(a => a.matricula)
         ]);
         const aulasAntecipados: FaltaPorAula[] = [];
         const aulasAtrasados: FaltaPorAula[] = [];
@@ -482,41 +569,40 @@ export class RelatorioService {
         const turmasSemGrade = new Set<string>();
         const todasAulasAusentes: FaltaPorAula[] = [];
         matriculas.forEach(matricula => {
-            const registrosAluno = registrosDoDia.filter(r => r.matricula === matricula);
+            const registrosAluno = registrosDoDia.filter(r => r.matricula === matricula).sort((a, b) => {
+                const momento = (r: Registro) => (r.auditoria.alteradoEm || r.auditoria.criadoEm).getTime();
+                return momento(b) - momento(a) || b.idRegistro.localeCompare(a.idRegistro);
+            });
             const registroGeral = registrosAluno.find(r => r.codDisciplina.trim().toUpperCase() === 'GERAL');
             const registro = registroGeral || registrosAluno[0];
-            if (registroGeral && ['Abonada', 'Dispensada'].includes(registroGeral.situacao)) return;
+            const abono = abonoPorMatricula.get(matricula);
+            if (!abono && registroGeral?.situacao === 'Dispensada') return;
             const movimentos = movimentacoesDoDia.filter(m => m.matricula === matricula)
                 .sort((a, b) => a.horario.localeCompare(b.horario));
             const aluno = alunosPorMatricula.get(matricula);
-            const turma = registro?.turma || aluno?.turma || '';
+            const turma = abono?.turma || registro?.turma || (aluno ? this.turmaDoAlunoNoDia(aluno, data) : '');
             const aulas = this.aulasDaTurmaNoDia(turma, this.diaSemanaDaData(data), grades);
             if (!aulas.length) { turmasSemGrade.add(turma || '(turma não encontrada)'); return; }
             const resultado = aulas.map(aula => {
                 // Na ausência de chamada, uma entrada implica ausência inicial;
                 // uma saída implica presença inicial, como no controle diário.
                 const registroDaAula = registroGeral || registrosAluno.find(r => r.codDisciplina === aula.cod);
-                if (registroDaAula && ['Abonada', 'Dispensada'].includes(registroDaAula.situacao)) {
+                if (!abono && registroDaAula?.situacao === 'Dispensada') {
                     return { aula, ausente: false, causa: '' };
                 }
-                if (aluno && estaDispensado(aluno.idAluno, aula.cod, data)) {
+                if (!abono && aluno && estaDispensado(aluno.idAluno, aula.cod, data)) {
                     return { aula, ausente: false, causa: '' };
                 }
-                let ausente = movimentos[0]?.tipo === 'entrada' || Boolean(registroDaAula?.falta);
-                let causa: string = ausente ? 'chamada' : ''; 
-                movimentos.filter(m => m.horario <= aula.horaInicio).forEach(m => {
-                    ausente = m.tipo === 'saida';
-                    causa = ausente ? 'saida' : '';
-                });
-                if (ausente && causa === 'chamada' && movimentos.some(m => m.tipo === 'entrada' && m.horario > aula.horaInicio)) causa = 'entrada';
-                return { aula, ausente, causa };
+                const { ausente, causa, movimento } = this.estadoNaAula(Boolean(registroDaAula?.falta), movimentos, aula.horaInicio);
+                return { aula, ausente: Boolean(abono) || ausente, causa, movimento };
             });
             const faltouDiaTodo = resultado.every(item => item.ausente);
-            resultado.filter(item => item.ausente).forEach(({ aula, causa }) => {
+            resultado.filter(item => item.ausente).forEach(({ aula, causa, movimento }) => {
                 const linha: FaltaPorAula = {
                     ano: Number(dataFormatada.slice(0, 4)), codDisciplina: aula.cod,
                     data: dataFormatada, horarioInicio: aula.horaInicio, matricula,
-                    emailPai: aluno?.paiEmail || ''
+                    emailPai: aluno?.paiEmail || '',
+                    motivo: movimento?.motivo || ''
                 };
                 todasAulasAusentes.push(linha);
                 if (causa === 'entrada') aulasAtrasados.push(linha);
@@ -525,7 +611,14 @@ export class RelatorioService {
             });
         });
         const ordenar = (a: FaltaPorAula, b: FaltaPorAula) => a.matricula.localeCompare(b.matricula) || a.horarioInicio.localeCompare(b.horarioInicio) || a.codDisciplina.localeCompare(b.codDisciplina);
-        aulasAntecipados.sort(ordenar); aulasAtrasados.sort(ordenar); aulasFaltasDia.sort(ordenar);
+        const deduplicar = (linhas: FaltaPorAula[]) => {
+            const unicas = new Map<string, FaltaPorAula>();
+            linhas.forEach(linha => unicas.set(JSON.stringify([linha.matricula, linha.data, linha.horarioInicio, linha.codDisciplina]), linha));
+            return [...unicas.values()].sort(ordenar);
+        };
+        aulasAntecipados.splice(0, aulasAntecipados.length, ...deduplicar(aulasAntecipados));
+        aulasAtrasados.splice(0, aulasAtrasados.length, ...deduplicar(aulasAtrasados));
+        aulasFaltasDia.splice(0, aulasFaltasDia.length, ...deduplicar(aulasFaltasDia));
         const unicas = new Map<string, FaltaPorAula>();
         todasAulasAusentes.forEach(linha => {
             unicas.set(JSON.stringify([linha.matricula, linha.data, linha.horarioInicio, linha.codDisciplina]), linha);
@@ -579,11 +672,12 @@ export class RelatorioService {
             this._alunoDAO.findAll(),
             this._dispensaDAO.findAll()
         ]);
-        // Uma presença só vira falta se houver saída antecipada no dia (a entrada só tira a
-        // falta). Logo, basta ler as faltas e os registros de quem teve saída no período: os
-        // demais registros de presença nunca geram alerta. O cálculo abaixo é o mesmo.
-        const matriculasComSaida = [...new Set(movimentacoes.filter(m => m.tipo === "saida").map(m => m.matricula))];
-        const todosRegistros = await this._registroDAO.findFaltasOuDasMatriculasNoPeriodo(dataInicio, dataFim, matriculasComSaida);
+        // Uma presença só vira falta se houver movimentação no dia: a saída tira as aulas seguintes
+        // e a entrada atrasada tira as anteriores (como no painel e nos CSVs). Logo, basta ler as
+        // faltas e os registros de quem teve movimentação no período: os demais registros de
+        // presença nunca geram alerta. O cálculo abaixo é o mesmo.
+        const matriculasComMovimento = [...new Set(movimentacoes.map(m => m.matricula))];
+        const todosRegistros = await this._registroDAO.findFaltasOuDasMatriculasNoPeriodo(dataInicio, dataFim, matriculasComMovimento);
         // Alunos arquivados pela importação da lista oficial não geram alertas.
         const alunosPorMatricula = new Map(alunosAtivos.map(aluno => [aluno.matricula, aluno]));
         const estaDispensado = this.criarConsultaDeDispensas(dispensas);
@@ -635,11 +729,13 @@ export class RelatorioService {
                 return;
             }
 
-            const codigosDaChamada = new Set<string>();
+            // Uma falta por disciplina no dia, se o aluno perdeu qualquer aula dela: na aula
+            // dupla, quem sai no meio perde a segunda aula mesmo presente na primeira.
+            const codigosComFalta = new Set<string>();
             aulasDoDia.forEach(grade => {
-                if (codigosDaChamada.has(grade.cod)) return;
-                codigosDaChamada.add(grade.cod);
+                if (codigosComFalta.has(grade.cod)) return;
                 if (this.faltaNoHorario(registro, movimentacoes, grade.horaInicio)) {
+                    codigosComFalta.add(grade.cod);
                     registrarFaltaDaDisciplina(registro, grade);
                 }
             });

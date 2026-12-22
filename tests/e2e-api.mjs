@@ -134,6 +134,21 @@ async function main() {
     const aluno = porTurma[TURMA][0];
     const colegas = ativos.filter(a => a.turma === TURMA);
 
+    // ---------- turmas da chamada (mesma função da tela) ----------
+    {
+      const { turmasDosAlunos } = await import(pathToFileURL(path.join(RAIZ, 'src/public/js/TurmasChamada.mjs')).href);
+      const turmasPlanilha = [...new Set(alunos.map(a => a.turma.trim()).filter(Boolean))].sort();
+      const opcoes = turmasDosAlunos(ativos);
+      ok('chamada: o seletor tem cada turma da planilha uma única vez', JSON.stringify([...opcoes].sort()) === JSON.stringify(turmasPlanilha) && new Set(opcoes).size === opcoes.length, `${opcoes.length} opções / ${turmasPlanilha.length} turmas`);
+      const divergentes = [];
+      for (const turma of opcoes) {
+        const daTurma = (await req('GET', `/api/v1/alunos/turma/${encodeURIComponent(turma)}`, undefined, TK)).json?.data?.alunos || [];
+        const esperadas = alunos.filter(a => a.turma.trim() === turma).map(a => a.matricula).sort();
+        if (JSON.stringify(daTurma.map(a => a.matricula).sort()) !== JSON.stringify(esperadas)) divergentes.push(`${turma}: ${daTurma.length}/${esperadas.length}`);
+      }
+      ok('chamada: cada turma abre exatamente os alunos dela na planilha', divergentes.length === 0, divergentes.join('; '));
+    }
+
     // ---------- grade (importação + substituição) ----------
     const grade = [];
     for (const dia of ['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira']) {
@@ -278,7 +293,8 @@ async function main() {
       const idRegQui = (await req('GET', `/api/v1/registros/chamada?turma=${encodeURIComponent(TURMA)}&dia=${QUI}`, undefined, TK)).json?.data?.registros?.find(x => x.matricula === aluno.matricula)?.idRegistro;
       await req('PUT', `/api/v1/registros/${idRegQui}`, { registro: { ano: 2026, codDisciplina: 'GERAL', horaInicio: 0, horaFim: 0, matricula: aluno.matricula, falta: false, dia: QUI, atrasado: 'Não' } }, TK);
       await req('DELETE', `/api/v1/abonos/${idQui}`, undefined, TK);
-      ok('excluir o abono devolve a Normal até o registro corrigido para presença', await situacaoEm(QUI) === 'Normal', await situacaoEm(QUI));
+      const aposExclusao = (await req('GET', `/api/v1/registros/chamada?turma=${encodeURIComponent(TURMA)}&dia=${QUI}`, undefined, TK)).json?.data?.registros?.find(x => x.matricula === aluno.matricula);
+      ok('excluir o abono devolve a situação para Normal e preserva a falta', aposExclusao?.situacao === 'Normal' && aposExclusao?.falta === true, `${aposExclusao?.situacao} falta=${aposExclusao?.falta}`);
     }
     ok('excluir um abono não desfaz o dia coberto por outro abono aprovado', await situacaoEm(TER) === 'Abonada', `${r.status} ${await situacaoEm(TER)}`);
     r = await req('POST', '/api/v1/abonos/', { abono: { matricula: aluno.matricula, dataInicio: SEG[2], dataFim: SEG[0], motivo: 'x' } }, TK);
@@ -315,6 +331,8 @@ async function main() {
       await c.close();
       const rf = await req('GET', `/api/v1/relatorios/frequencia?turma=${encodeURIComponent('Administração-1A')}&dia=${SEG[1]}`, undefined, TK);
       ok('turma gravada com acento corrompido aparece na frequência', (rf.json?.data?.frequencia || []).some(a => a.matricula === '99999999'), JSON.stringify(rf.json?.data?.frequencia));
+      const rt = await req('GET', `/api/v1/alunos/turma/${encodeURIComponent('Administração-1A')}`, undefined, TK);
+      ok('turma gravada com acento corrompido abre os alunos na chamada', (rt.json?.data?.alunos || []).some(a => a.matricula === '99999999' && a.turma === 'Administração-1A'), JSON.stringify(rt.json?.data?.alunos));
     }
     ok('frequência mostra atrasado', JSON.stringify(freq).includes('Atrasado'), JSON.stringify(freq).slice(0, 200));
     r = await req('GET', `/api/v1/relatorios/faltas/mes?turma=${encodeURIComponent(TURMA)}&ano=2026&mes=3`, undefined, TK);
@@ -325,7 +343,7 @@ async function main() {
     r = await req('GET', `/api/v1/relatorios/faltas/periodo?turma=${encodeURIComponent(TURMA)}&dataInicio=2026-03-01&dataFim=2026-03-31`, undefined, TK);
     ok('faltas no período', r.status === 200, r.status);
     const total = (r.json?.data?.faltas || r.json?.data?.alunos || []).find?.(a => a.matricula === aluno.matricula)?.totalFaltas;
-    ok('faltas no período não contam a abonada (4 − 1 = 3)', total === 3, `total=${total} ${fm.slice(0, 120)}`);
+    ok('faltas no período descontam a abonada e incluem falta preservada após exclusão do abono', total === 4, `total=${total} ${fm.slice(0, 120)}`);
     r = await req('GET', `/api/v1/relatorios/frequencia?turma=${encodeURIComponent(TURMA)}`, undefined, TK);
     ok('relatório sem data → 400', r.status === 400, r.status);
     r = await req('GET', `/api/v1/relatorios/faltas/mes?turma=${encodeURIComponent(TURMA)}&ano=x&mes=3`, undefined, TK);

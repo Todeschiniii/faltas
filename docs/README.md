@@ -11,6 +11,9 @@
 - [Exclusão de registros](exclusao-de-registros.md): exclusão lógica, atualização das listagens e mensagens de resultado.
 - [Fechamento diário](fechamento-diario.md): arquivos de atrasos, saídas, faltas e contatos dos responsáveis.
 - [Listagens e uso no celular](listagens-e-layout-movel.md): pesquisa, ordenação e comportamento responsivo das telas.
+
+- [Abonos](abonos.md): aprovação, faltas e exportação por período.
+- [Dispensas](dispensas.md): vínculo com o aluno e efeito no fechamento.
 - [Abonos e dispensas](abonos-e-dispensas.md): aprovação, correção e exclusão de abonos, dispensas por disciplina e anexos.
 - [Erros da API](erros-da-api.md): códigos de resposta para entradas inválidas, uploads e falhas inesperadas.
 - [Testes](testes.md): testes da chamada (`npm test`) e roteiro ponta a ponta da API (`npm run test:e2e`).
