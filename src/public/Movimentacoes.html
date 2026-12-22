@@ -41,7 +41,7 @@
     .lista-previa-linha small { color: #667085; display: block; margin-top: 2px; }
     .btn-remover { width: auto; padding: 6px 10px; background: #fff; border: 1px solid #a6231e; color: #a6231e; font-size: 12px; }
     .message { min-height: 18px; margin-top: 12px; font-size: 13px; }
-    .message.ok { color: #1c7a3e; } .message.error { color: #a6231e; } .message.aviso { color: #8a5a00; font-weight: bold; }
+    .message.ok { color: #1c7a3e; } .message.error { color: #a6231e; }
     /* A tabela rola dentro do cartão em vez de alargar a página no celular. */
     #historico { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
@@ -68,7 +68,7 @@
           <p class="hint">Preencha os campos de cada aluno e toque em <strong>Adicionar à lista</strong> (ou pressione Enter na matrícula). Os dados só serão gravados ao finalizar a lista.</p>
           <div class="two">
               <div class="field"><label for="data">Data</label><input id="data" type="date"></div>
-              <div class="field"><label for="horario">Horário</label><select id="horario"><option value="">Selecione</option><optgroup label="Manhã"><option value="07:50">07:50</option><option value="08:40">08:40</option><option value="09:50">09:50</option><option value="10:40">10:40</option><option value="11:40">11:40</option></optgroup><optgroup label="Tarde"><option value="13:30">13:30</option><option value="14:20">14:20</option><option value="15:20">15:20</option><option value="16:10">16:10</option><option value="17:00">17:00 (só saída)</option></optgroup></select></div>
+              <div class="field"><label for="horario">Horário</label><select id="horario"><optgroup label="Manhã"><option value="07:50">07:50</option><option value="08:40">08:40</option><option value="09:50">09:50</option><option value="10:40">10:40</option><option value="11:40">11:40</option></optgroup><optgroup label="Tarde"><option value="13:30">13:30</option><option value="14:20">14:20</option><option value="15:20">15:20</option><option value="16:10">16:10</option><option value="17:00">17:00 (só saída)</option></optgroup></select></div>
           </div>
           <div class="two">
             <div class="field"><label for="motivo">Motivo</label><select id="motivo"><option value="">Selecione</option><option value="atraso">Atraso</option><option value="com responsável">Com responsável</option><option value="atestado">Atestado</option><option value="orientação">Orientação</option><option value="bilhete">Bilhete</option></select></div>
@@ -117,7 +117,6 @@
   <script type="module">
     import ApiService from './ApiService.js';
     import { exigirSessao, montarTopbar, escaparHtml } from './js/Topbar.js';
-    import { avisosDoFechamento } from './js/ConferenciaGrade.mjs';
     import { montarControlesListagem } from './js/ControlesListagem.js';
 
     // Sem sessão volta ao login; exigirSessao não quebra com dado ausente ou corrompido.
@@ -330,12 +329,6 @@
       }
       return resposta.data;
     }
-    /** Horários vazios na grade das turmas do dia. Se a consulta falhar, os arquivos continuam valendo. */
-    async function avisosDaGrade(fechamento) {
-      const resposta = await api.get('api/v1/gradehorarios/').catch(() => null);
-      const turmas = [...fechamento.atrasados, ...fechamento.saidasAntecipadas, ...fechamento.faltasDoDia].map(item => item.turma);
-      return avisosDoFechamento(resposta?.data?.gradeHorarios || [], turmas, fechamento.data);
-    }
     async function gerarArquivos(tipo) {
       const botoes = ['baixar-antecipados', 'baixar-atrasados', 'baixar-faltas-gerais', 'baixar-geral'];
       botoes.forEach(id => $(id).disabled = true);
@@ -359,10 +352,7 @@
         baixarCsv(`${prefixo}.csv`,
           linhas.map(item => [item.ano, item.codDisciplina, item.data, item.horarioInicio, item.matricula]));
         baixarCsvEmails(`${prefixo}-emails-dos-pais.csv`, `E-MAILS DOS PAIS - ${nome.toUpperCase()}`, linhas.map(item => item.emailPai));
-        const avisos = await avisosDaGrade(fechamento);
-        mostrarMensagemFechamento(avisos.length
-          ? `Arquivos CSV baixados. Confira a grade, porque uma aula que não está nela não gera falta: ${avisos.join('; ')}.`
-          : 'Arquivos CSV baixados com sucesso.', avisos.length ? 'aviso' : 'ok');
+        mostrarMensagemFechamento('Arquivos CSV baixados com sucesso.', 'ok');
       } catch (erro) {
         mostrarMensagemFechamento('Não foi possível gerar os arquivos. Tente novamente.', 'error');
       } finally {

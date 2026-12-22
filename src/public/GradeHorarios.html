@@ -11,11 +11,6 @@
   <style>
     body { margin: 0; }
     table { margin-top: 1em; }
-    .conferencia-rolagem { max-height: 480px; overflow: auto; }
-    .conferencia-rolagem td { min-width: 120px; font-size: 13px; }
-    .conferencia-rolagem th[scope=row] { text-transform: none; }
-    .conferencia-rolagem .vazio { color: #a6231e; font-weight: bold; }
-    .conferencia-rolagem .tarde { color: #163b6b; }
   </style>
 </head>
 
@@ -55,14 +50,6 @@
   </div>
 
   <div class="card mt-4">
-    <div class="card-header">Conferência da grade</div>
-    <div class="card-body">
-      <p class="text-muted">O sistema só marca falta em aula que está na grade. Confira aqui os horários vazios, os dias sem aula e as turmas com aula à tarde.</p>
-      <div id="divConferencia" role="status" aria-live="polite">Carregando...</div>
-    </div>
-  </div>
-
-  <div class="card mt-4">
     <div class="card-header">Lista de Grades de Horário</div>
     <div class="card-body">
       <div id="divTabela"></div>
@@ -80,7 +67,6 @@
     import { exigirSessao, montarTopbar, escaparHtml, temAcessoTotal } from './js/Topbar.js';
     import ApiService from './ApiService.js';
     import { ESQUEMAS_IMPORTACAO, lerArquivoPlanilha, normalizarLinhaGradeHorario, prepararImportacao } from './js/ImportadorCsv.js';
-    import { conferirGrade, nomeDoDia } from './js/ConferenciaGrade.mjs';
     import { montarControlesListagem } from './js/ControlesListagem.js';
 
     // Sem sessão volta ao login; exigirSessao não quebra com dado ausente ou corrompido.
@@ -107,7 +93,6 @@
     const txtDisciplina = document.getElementById("txtDisciplina");
     const divBotoes = document.getElementById("divBotoes");
     const divResposta = document.getElementById("divResposta");
-    const divConferencia = document.getElementById("divConferencia");
     let gradesAtuais = [];
 
     function createButton(text, className) {
@@ -185,48 +170,9 @@
       if (resposta.success) {
         gradesAtuais = resposta.data.gradeHorarios || [];
         renderTable(resposta.data);
-        const alunos = await api.get("api/v1/alunos/");
-        renderConferencia(conferirGrade(gradesAtuais, (alunos?.data?.alunos || []).map(aluno => aluno.turma)));
       } else {
         mostrarMensagem(resposta.message || "Erro ao carregar grades", "danger");
-        divConferencia.textContent = "Não foi possível conferir a grade.";
       }
-    }
-
-    /** Uma linha por turma e uma coluna por dia; as turmas com algo a conferir vêm primeiro. */
-    function renderConferencia({ turmas, semGrade }) {
-      if (!turmas.length) {
-        divConferencia.textContent = "Nenhuma aula cadastrada na grade.";
-        return;
-      }
-      const pendentes = turmas.filter(turma => turma.pendente).length;
-      const comTarde = turmas.filter(turma => turma.dias.some(dia => dia.temTarde)).length;
-      const dias = [...new Set(turmas.flatMap(turma => turma.dias.map(dia => dia.dia)))];
-      const celula = info => {
-        if (!info || !info.aulas.length) return '<span class="vazio">Sem aulas</span>';
-        const manha = info.aulas.filter(aula => aula.inicio < "13:00");
-        const depois = info.aulas.filter(aula => aula.inicio >= "13:00");
-        const faixa = aulas => `${escaparHtml(aulas[0].inicio)} às ${escaparHtml(aulas[aulas.length - 1].fim)}`;
-        return [
-          manha.length ? faixa(manha) : "",
-          depois.length ? `<span class="tarde">${info.temTarde ? "Tarde" : "Noite"}: ${faixa(depois)}</span>` : "",
-          info.vazios.length ? `<span class="vazio">Vazio: ${info.vazios.map(escaparHtml).join(", ")}</span>` : ""
-        ].filter(Boolean).join("<br>");
-      };
-      divConferencia.innerHTML = `
-        <div class="alert alert-${pendentes || semGrade.length ? "warning" : "success"}">
-          ${pendentes ? `${pendentes} de ${turmas.length} turma(s) com horário vazio ou dia sem aula.` : "Nenhum horário vazio encontrado."}
-          ${comTarde} turma(s) com aula à tarde.
-          ${semGrade.length ? `<br><strong>Turmas com alunos e sem grade:</strong> ${semGrade.map(escaparHtml).join(", ")}.` : ""}
-        </div>
-        <div class="conferencia-rolagem"><table class="table table-bordered">
-          <thead class="table-light"><tr><th>Turma</th>${dias.map(dia => `<th>${escaparHtml(nomeDoDia(dia))}</th>`).join("")}</tr></thead>
-          <tbody>${turmas.map(turma => `<tr><th scope="row">${escaparHtml(turma.turma)}</th>${dias.map(nome => {
-            const info = turma.dias.find(dia => dia.dia === nome);
-            // Sábado e domingo só interessam para as turmas que têm aula neles.
-            return `<td>${info ? celula(info) : "-"}</td>`;
-          }).join("")}</tr>`).join("")}</tbody>
-        </table></div>`;
     }
 
     function renderTable(dados) {
@@ -329,14 +275,14 @@
 
       divFalhas.innerHTML = "";
       const falhas = [];
-      const ignoradas = [];
+      let ignoradas = 0;
       const gradesParaImportar = [];
 
       for (let i = 0; i < linhas.length; i++) {
         const linha = linhas[i];
         const textoLinha = Object.values(linha).join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
         if (textoLinha.includes("estagio supervisionado")) {
-          ignoradas.push(linha);
+          ignoradas++;
           continue;
         }
         if (!linha.turma || !linha.horaInicio || !linha.horaFim || !linha.dia || !linha.cod || !linha.disciplina) {
@@ -353,8 +299,7 @@
         });
       }
 
-      // Fora da grade, essas aulas não geram falta: mostra quais são para a escola conferir.
-      const avisoIgnoradas = ignoradas.length > 0 ? `<details class="mt-2"><summary>Foram ignoradas ${ignoradas.length} linha(s) de Estágio Supervisionado, que não geram falta. Ver quais.</summary><ul>${ignoradas.map(linha => `<li>Linha ${linha.__linha}: ${escaparHtml(linha.turma)}, ${escaparHtml(linha.dia)}, ${escaparHtml(linha.horaInicio)} às ${escaparHtml(linha.horaFim)}</li>`).join("")}</ul></details>` : "";
+      const avisoIgnoradas = ignoradas > 0 ? `<p>Foram ignoradas ${ignoradas} linha(s) de Estágio Supervisionado.</p>` : "";
       if (falhas.length > 0) {
         const lista = falhas.map(f => `<li>Linha ${f.linha}: ${f.motivo}</li>`).join("");
         divFalhas.innerHTML = `<div class="alert alert-danger"><strong>Falhas na importação:</strong>${avisoIgnoradas}<ul>${lista}</ul></div>`;

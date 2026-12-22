@@ -23,5 +23,3 @@ Faltas abonadas entram nos arquivos geral e de dia inteiro. Um abono aprovado co
 A matrícula leva ao aluno, o aluno à turma em que estava na data do fechamento, e a turma às aulas daquele dia da semana. A turma vem do abono ou da chamada do dia; sem eles, do cadastro, usando o histórico quando a data é anterior a uma troca de turma. As siglas legadas (`ETec` e `ECon`) só são tratadas como equivalentes quando a turma do aluno não existe em nenhum dia da grade e há uma única turma correspondente. Uma turma que apenas não tem aula no dia não recebe as aulas de outra: ela aparece no aviso de turmas sem grade.
 
 O sistema só marca falta em aula que está na grade ativa. Se uma aula não aparece no CSV, ou aparece uma aula da tarde que a turma não tem, confira primeiro a grade importada daquela turma naquele dia da semana.
-
-Ao gerar os CSVs, a tela avisa quando a grade de uma turma do dia tem horário vazio (por exemplo, `EConInf-1PMA (segunda): sem aula às 07:00`). Os arquivos são baixados mesmo assim. O campo **Horário** abre em "Selecione" e, depois de escolhido, é mantido de um aluno para o outro.
