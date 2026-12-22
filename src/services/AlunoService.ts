@@ -1,6 +1,7 @@
 import { AlunoDAO } from "../dao/AlunoDAO";
 import { Aluno } from "../models/Aluno";
 import { ErrorResponse } from "../http/ErrorResponse";
+import { naFila } from "../utils/FilaDeImportacao";
 import { Funcionario } from "@/models/Funcionario";
 import { HistoricoTurma } from "@/models/HistoricoTurma";
 // NOVO: logger (padrão de logs)
@@ -86,8 +87,13 @@ export class AlunoService {
             matriculasImportadas.add(aluno.matricula);
         });
 
-        const alunosAtivos = await this._alunoDAO.findAll();
-        const alunosPorMatricula = new Map(alunosAtivos.map(aluno => [aluno.matricula, aluno]));
+        // Uma importação por vez, pelo mesmo motivo da grade (ver GradeHorarioService).
+        return naFila("alunos", () => this.aplicarImportacao(alunosImportados, matriculasImportadas, funcionarioLogado));
+    };
+
+    private aplicarImportacao = async (alunosImportados: Aluno[], matriculasImportadas: Set<string>, funcionarioLogado: Funcionario) => {
+        const alunosAtivos = await this._alunoDAO.findAllComRepetidos();
+        const alunosPorMatricula = new Map(AlunoDAO.vigentes(alunosAtivos).map(aluno => [aluno.matricula, aluno]));
         // Matrícula arquivada que volta na lista oficial é reativada, sem criar
         // um segundo cadastro; vale o arquivamento mais recente de cada matrícula.
         const arquivadosPorMatricula = new Map<string, Aluno>();
@@ -124,7 +130,8 @@ export class AlunoService {
 
         let arquivados = 0;
         for (const alunoAtivo of alunosAtivos) {
-            if (matriculasImportadas.has(alunoAtivo.matricula)) continue;
+            // Da matrícula importada fica só o cadastro vigente; a cópia repetida, com outra turma, é arquivada.
+            if (alunosPorMatricula.get(alunoAtivo.matricula)?.idAluno === alunoAtivo.idAluno && matriculasImportadas.has(alunoAtivo.matricula)) continue;
             if (await this._alunoDAO.delete(alunoAtivo, funcionarioLogado)) {
                 arquivados += 1;
             }

@@ -79,6 +79,64 @@ export class GradeHorarioDAO {
         return grade;
     }
 
+    /**
+     * Troca a grade ativa pela importada em três gravações em lote: insere as aulas novas, atualiza
+     * as que continuam e só então arquiva as que saíram. Se algo falhar antes do arquivamento, as
+     * aulas inseridas são desfeitas, para a grade antiga e a nova não ficarem ativas juntas.
+     */
+    public async substituir(novas: GradeHorario[], mantidas: GradeHorario[], removidas: GradeHorario[], funcionarioLogado: Funcionario): Promise<void> {
+        const collection = await this.getCollection();
+        const agora = new Date();
+        const duracao = (grade: GradeHorario) => GradeHorario.calcularDuracaoMinutos(grade.horaInicio, grade.horaFim);
+        const chaveDaCarga = (grade: GradeHorario) => `${grade.turma}\u0000${grade.cod}`;
+        const cargas = new Map<string, number>();
+        [...novas, ...mantidas].forEach(grade =>
+            cargas.set(chaveDaCarga(grade), (cargas.get(chaveDaCarga(grade)) || 0) + duracao(grade)));
+        const campos = (grade: GradeHorario) => ({
+            turma: grade.turma,
+            horaInicio: grade.horaInicio,
+            horaFim: grade.horaFim,
+            dia: grade.dia,
+            cod: grade.cod,
+            disciplina: grade.disciplina,
+            duracaoAulaMinutos: duracao(grade),
+            cargaHorariaSemanalMinutos: cargas.get(chaveDaCarga(grade))
+        });
+
+        const documentos = novas.map(grade => {
+            grade.marcarCriadoPor(funcionarioLogado.idFuncionario);
+            return { _id: new ObjectId(), ...campos(grade), auditoria: grade.auditoria.toJSON() };
+        });
+        try {
+            if (documentos.length) await collection.insertMany(documentos);
+            if (mantidas.length) {
+                await collection.bulkWrite(mantidas.map(grade => ({
+                    updateOne: {
+                        filter: { _id: new ObjectId(grade.idGradeHorario) },
+                        update: {
+                            $set: {
+                                ...campos(grade),
+                                "auditoria.alteradoPor": funcionarioLogado.idFuncionario,
+                                "auditoria.alteradoEm": agora
+                            }
+                        }
+                    }
+                })));
+            }
+            if (removidas.length) {
+                await collection.updateMany(
+                    { _id: { $in: removidas.map(grade => new ObjectId(grade.idGradeHorario)) }, "auditoria.deletadoEm": null },
+                    { $set: { "auditoria.deletadoPor": funcionarioLogado.idFuncionario, "auditoria.deletadoEm": agora } }
+                );
+            }
+        } catch (erro) {
+            log.error("falha ao substituir a grade; desfazendo as aulas inseridas", { inseridas: documentos.length });
+            await collection.deleteMany({ _id: { $in: documentos.map(documento => documento._id) } }).catch(() => undefined);
+            throw erro;
+        }
+        log.info("grade substituída", { novas: novas.length, mantidas: mantidas.length, removidas: removidas.length });
+    }
+
     public async delete(grade: GradeHorario, funcionarioLogado: Funcionario): Promise<boolean> {
         log.debug("delete()", { idGradeHorario: grade.idGradeHorario });
         const collection = await this.getCollection();

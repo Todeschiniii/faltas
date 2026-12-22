@@ -51,3 +51,7 @@ O projeto não tem ESLint. Os scripts `lint` e `lint:fix`, que chamavam o ESLint
 ## Grade simulada
 
 `node --test tests/grade-simulada.test.cjs` (depois de `npm run build`, sem banco) monta uma grade fictícia no formato documentado, com 6 turmas (só manhã, só tarde, integral, tarde em alguns dias e siglas parecidas) nos 5 dias da semana. A planilha passa pelo leitor da tela, em Excel e em CSV, e os 4 arquivos de faltas são comparados com um cálculo feito direto das linhas da planilha, em 9.000 combinações de turma, dia, entrada, saída e chamada por formato.
+
+## Importações com banco
+
+`node --test tests/importacao-integracao.test.cjs` (com `MONGOD_BINARY` e depois de `npm run build`) confere duas importações ao mesmo tempo, uma importação que falha no meio, matrícula repetida com outra turma e reimportação da mesma grade.

@@ -1,6 +1,7 @@
 import { GradeHorarioDAO } from "../dao/GradeHorarioDAO";
 import { GradeHorario } from "../models/GradeHorario";
 import { ErrorResponse } from "../http/ErrorResponse";
+import { naFila } from "../utils/FilaDeImportacao";
 import { Funcionario } from "@/models/Funcionario";
 // NOVO: logger (padrão de logs)
 import { createLogger } from "../logging/Logger";
@@ -67,30 +68,31 @@ export class GradeHorarioService {
             chavesImportadas.add(identificador);
         });
 
-        const gradesAtivas = await this._gradeHorarioDAO.findAll();
-        const gradesPorChave = new Map(gradesAtivas.map(grade => [chave(grade), grade]));
-        let criadas = 0;
-        let atualizadas = 0;
-        for (const gradeImportada of gradesImportadas) {
-            const gradeExistente = gradesPorChave.get(chave(gradeImportada));
-            if (!gradeExistente) {
-                await this._gradeHorarioDAO.create(gradeImportada, funcionarioLogado);
-                criadas += 1;
-                continue;
+        // Uma importação por vez: duas ao mesmo tempo liam a mesma grade ativa e uma arquivava ou
+        // recriava aulas da outra. O resultado era uma mistura das duas planilhas.
+        return naFila("grade", async () => {
+            const gradesPorChave = new Map<string, GradeHorario>();
+            const removidas: GradeHorario[] = [];
+            for (const grade of await this._gradeHorarioDAO.findAll()) {
+                const identificador = chave(grade);
+                // Sai o que não está na planilha e a cópia repetida de uma mesma aula.
+                if (!chavesImportadas.has(identificador) || gradesPorChave.has(identificador)) removidas.push(grade);
+                else gradesPorChave.set(identificador, grade);
             }
-            gradeImportada.idGradeHorario = gradeExistente.idGradeHorario;
-            await this._gradeHorarioDAO.update(gradeImportada, funcionarioLogado);
-            atualizadas += 1;
-        }
-
-        let arquivadas = 0;
-        for (const gradeAtiva of gradesAtivas) {
-            if (chavesImportadas.has(chave(gradeAtiva))) continue;
-            if (await this._gradeHorarioDAO.delete(gradeAtiva, funcionarioLogado)) {
-                arquivadas += 1;
+            const novas: GradeHorario[] = [];
+            const mantidas: GradeHorario[] = [];
+            for (const importada of gradesImportadas) {
+                const existente = gradesPorChave.get(chave(importada));
+                if (existente) {
+                    importada.idGradeHorario = existente.idGradeHorario;
+                    mantidas.push(importada);
+                } else {
+                    novas.push(importada);
+                }
             }
-        }
-        return { criadas, atualizadas, arquivadas };
+            await this._gradeHorarioDAO.substituir(novas, mantidas, removidas, funcionarioLogado);
+            return { criadas: novas.length, atualizadas: mantidas.length, arquivadas: removidas.length };
+        });
     };
 
     public findAll = async (): Promise<GradeHorario[]> => {

@@ -36,3 +36,9 @@ Em `.xlsx` e `.xls`, datas e horas são números seriais. A leitura usa o códig
 ## Células com quebra de linha e linhas vazias
 
 O CSV é lido de uma vez, respeitando as aspas: uma célula entre aspas pode conter o separador, aspas duplicadas e quebras de linha, que viram espaço. Linhas em branco ou só com separadores (`;;;`) são ignoradas, e as mensagens de falha apontam a linha real do arquivo. Se o arquivo tiver uma aspa sem par, ele é lido linha a linha, para o problema ficar restrito àquela linha em vez de juntar todo o resto numa célula.
+
+## Uma importação por vez
+
+As importações de alunos e de grade entram numa fila: uma só começa quando a anterior termina, e vale a última enviada. A grade é gravada em lote (insere as aulas novas, atualiza as que continuam e arquiva as que saíram) e, se a gravação falhar antes do fim, as aulas inseridas são desfeitas. Antes, duas importações ao mesmo tempo ou uma interrompida deixavam ativas aulas de duas planilhas: uma aula das 07:00 podia sumir e aulas da tarde de outra planilha podiam aparecer nas faltas, mesmo com a planilha correta. Para limpar uma mistura já gravada, basta importar de novo a planilha.
+
+Uma matrícula com dois cadastros ativos usa sempre o alterado (ou criado) por último, na chamada, nos relatórios e no fechamento. A importação de alunos arquiva a cópia.
