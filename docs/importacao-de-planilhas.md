@@ -36,3 +36,9 @@ Em `.xlsx` e `.xls`, datas e horas são números seriais. A leitura usa o códig
 ## Células com quebra de linha e linhas vazias
 
 O CSV é lido de uma vez, respeitando as aspas: uma célula entre aspas pode conter o separador, aspas duplicadas e quebras de linha, que viram espaço. Linhas em branco ou só com separadores (`;;;`) são ignoradas, e as mensagens de falha apontam a linha real do arquivo. Se o arquivo tiver uma aspa sem par, ele é lido linha a linha, para o problema ficar restrito àquela linha em vez de juntar todo o resto numa célula.
+
+## Conferência da grade
+
+A tela **Grade de Horários** mostra a conferência da grade ativa, por turma e dia, com as turmas que precisam de atenção primeiro. Ela aponta horários vazios, dias de segunda a sexta sem aula, turmas com aula à tarde e turmas que têm alunos e não têm grade. Um horário é considerado vazio quando a turma tem aula naquele turno e falta um início de aula que ela usa em outro dia ou que a maioria das turmas usa. Pode ser uma folga real: a conferência só avisa, sem mudar a grade nem as faltas.
+
+As linhas de Estágio Supervisionado continuam fora da grade e não geram falta. Ao importar, a tela lista a linha, a turma, o dia e o horário de cada uma. As regras ficam em `src/public/js/ConferenciaGrade.mjs`.
